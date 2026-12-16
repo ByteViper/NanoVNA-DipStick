@@ -1118,6 +1118,33 @@ float dt_cable_loss_at(freq_t f);   // one-way loss (dB) at f in the last sweep
 // shorted.
 int   dt_coaxtest_open(dt_cable_t *c);
 float dt_coaxtest_z0(dt_cable_t *c);
+#ifdef __DT_LITE__   // Lite only for now: the H4 image has no room to spare
+// Choke Test: common mode impedance of a choke from S21 (CH1), series-through.
+// The choke goes between the PORT 1 and PORT 2 centre pins. dt_choke_thru sweeps
+// a direct PORT 1 to PORT 2 thru of the chosen range (no calibration needed) and
+// keeps it; dt_choke_measure sweeps the same range with the choke in and works
+// out |Z|, R and X at every point: Z = 2 Z0 (1 - S21) / S21 against that thru.
+// Both return -1 when they can't (no thru yet, or no signal through it).
+#define DT_CHOKE_RANGES  3
+#define DT_CHOKE_MIN_Z   500.0f   // ohms: the usual "good enough" common mode impedance
+#define DT_CHOKE_MAX_Z   10000.0f // above this S21 is near the noise floor: read as "10k or more"
+typedef struct {
+  uint8_t flags;               // DT_CHOKE_*
+  float z_pk, r_pk, x_pk;      // |Z|, R and X in ohms at the peak
+  float s21_pk;                // S21 in dB at the peak
+  freq_t f_pk;                 // frequency of the peak
+  freq_t f_lo, f_hi;           // span around the peak where |Z| >= DT_CHOKE_MIN_Z
+} dt_choke_t;
+#define DT_CHOKE_VALID    0x01
+#define DT_CHOKE_HIGH     0x02  // the peak is past what S21 can read: |Z| is at least DT_CHOKE_MAX_Z
+#define DT_CHOKE_NOSPAN   0x04  // |Z| never reaches DT_CHOKE_MIN_Z
+#define DT_CHOKE_EDGE_LO  0x08  // the span runs off the low end of the sweep
+#define DT_CHOKE_EDGE_HI  0x10  // the span runs off the high end of the sweep
+const char *dt_choke_range_name(int range);
+int  dt_choke_thru(int range);
+int  dt_choke_measure(dt_choke_t *c);
+void dt_choke_end(void);        // forget the thru (the caller reloads the calibration)
+#endif
 int  dt_cal_slot_for(freq_t lo, freq_t hi);
 // One sweep point: reflection (gamma) and impedance R + jX in ohms
 void  dt_point(int i, float *gr, float *gi, float *r, float *x);

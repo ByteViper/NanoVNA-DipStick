@@ -16,17 +16,24 @@ if not exist "dfu-util.exe" (
 rem A dfu-util left running by an earlier try still holds the H: stop it.
 taskkill /f /im dfu-util.exe >nul 2>&1
 
+rem List oldest first by file time: install.bat's timestamp uses locale date/time
+rem digits, so alphabetical order is not always oldest first.
 set "N=0"
-for %%F in (h-backup-*.bin) do (
+for /f "delims=" %%F in ('dir /b /a-d /o:d h-backup-*.bin 2^>nul') do (
   set /a N+=1
   set "B!N!=%%F"
-  echo     !N!  %%F
+  echo     !N!  %%F  ^(%%~tF^)
 )
 if "%N%"=="0" (
   echo   No backup ^(h-backup-....bin^) found in this folder.
   goto :end
 )
 echo.
+if not "%N%"=="1" (
+  echo   Number 1 is the oldest. If an install was ever left unfinished, the
+  echo   backups made after it are of the unfinished H: pick the oldest one.
+  echo.
+)
 set "PICK=1"
 if not "%N%"=="1" set /p "PICK=  Which backup? Type its number and press Enter: "
 set "BACKUP=!B%PICK%!"
@@ -79,9 +86,13 @@ if "%FLASH%"=="fail" (
   echo   It did not finish. What dfu-util said:
   type "%TEMP%\dipstick_restore.txt"
   echo.
-  echo   Unplug the H, switch it off, put it back in update mode and try again.
-  echo   If it stops partway again, plug the H in through a USB hub: some newer
-  echo   computers lose the transfer partway, and a hub usually fixes that.
+  echo   Until a flash finishes, the H shows a white or dark screen. That is
+  echo   normal and can be fixed: unplug the H, switch it off, put it back in
+  echo   update mode and try again.
+  echo   Try plugging the H in through a plain USB 2 hub first ^(or a USB-A
+  echo   port with an A-to-C cable^): direct USB-C ports and some USB-C cables
+  echo   can stall or crawl with the H's loader, and a plain USB 2 hub usually
+  echo   fixes that.
   echo   Help: https://github.com/HamRadioDude/NanoVNA-DipStick/issues
   goto :end
 )

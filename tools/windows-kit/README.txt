@@ -33,15 +33,20 @@ If it is still not found, Windows needs a driver for the H's update mode:
 
 If the install stops partway
 ----------------------------
-On some computers the H is found, but the transfer then stops partway: the
-window shows no change for several minutes, or says the backup or the install
-did not finish. That does not harm the H: it can normally be flashed again.
-1. Unplug the H and switch it off and on. If DipStick Lite comes up, it is
-   installed. If not, put the H back in update mode.
-2. Plug it in through a USB hub and run install.bat again. ST, which makes
-   the H's processor, lists this as a known problem with some newer
-   computers, and a hub between the computer and the H is its fix.
-3. Or install from your browser at https://nanovna-dipstick.com, made by
+On some computers the H is found, but the transfer then stops partway or
+runs very slowly: the window shows no change for several minutes, or says
+the backup or the install did not finish. That does not harm the H. Unplug
+it and switch it off and on first: if DipStick Lite comes up, it is
+installed; if the screen stays white or dark, the install did not finish
+and can be fixed.
+
+1. Plug the H in through a plain USB 2 hub, put it back in update mode, and
+   run install.bat again. Direct USB-C ports (and some USB-C cables) can
+   stall or crawl with the loader built into the H's processor; a plain
+   USB 2 hub between the computer and the H often turns a stalled or
+   hours-long install into about a minute. A USB-A port with an A-to-C
+   cable is worth trying too.
+2. Or install from your browser at https://nanovna-dipstick.com, made by
    RaveOfTheWaves of the DipStick team and still in beta. It backs up the
    H first, then installs the same release files. It runs in Chrome or Edge
    and needs the same driver as this kit.
@@ -50,6 +55,9 @@ did not finish. That does not harm the H: it can normally be flashed again.
    where this kit stopped.
    Either one also works if your antivirus removed dfu-util.exe from this
    folder.
+3. Or run restore.bat to go back to what the H had before. Choose your
+   oldest backup (number 1): running install.bat again after an install
+   stopped backs up the unfinished H, so later backups are no good.
 What dfu-util said is in %TEMP%\dipstick_backup.txt and
 %TEMP%\dipstick_flash.txt: paste it into your issue if you need help.
 

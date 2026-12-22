@@ -111,9 +111,19 @@ echo   Found it.
 echo.
 
 rem ---- Backup ---------------------------------------------------------------
-for /f %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "TS=%%T"
-if not defined TS set "TS=%RANDOM%"
+rem The digits of today's date and time, whatever way this computer writes them.
+set "RAW=%DATE%%TIME%"
+set "TS="
+:ts_loop
+if not defined RAW goto :ts_done
+set "C=!RAW:~0,1!"
+set "RAW=!RAW:~1!"
+for %%D in (0 1 2 3 4 5 6 7 8 9) do if "!C!"=="%%D" set "TS=!TS!%%D"
+goto :ts_loop
+:ts_done
+if not defined TS set "TS=%RANDOM%%RANDOM%"
 set "BACKUP=h-backup-%TS%.bin"
+if exist "%BACKUP%" set "BACKUP=h-backup-%TS%-%RANDOM%.bin"
 echo   Step 1 of 2: backing up what is on the H now to %BACKUP%
 echo   This takes a few seconds. If it is still here after a minute, nothing
 echo   has been changed yet: close this window and see README.txt, under

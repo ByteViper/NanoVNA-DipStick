@@ -78,8 +78,9 @@ if not "%PSIZE%"=="4" if defined PSTUCK (
   echo   and run restore.bat again.
   goto :end
 )
-echo   Don't unplug the H until this says it is done. It takes up to a minute;
-echo   the dots show it is still working.
+echo   Don't unplug the H until this says it is done. It usually takes up to
+echo   a minute; the dots show it is still working. If the transfer stops
+echo   partway with no progress, it is tried again by itself, up to 3 times.
 call :flash "%BACKUP%" "%TEMP%\dipstick_restore.txt"
 if "%FLASH%"=="fail" (
   echo.
@@ -111,17 +112,48 @@ goto :eof
 
 rem ---- :flash FILE LOG -------------------------------------------------------
 rem Writes FILE with dfu-util, which runs in the background so this window can
-rem show it is still working and so it can't wait for ever. dfu-util prints
-rem "File downloaded successfully" once every byte is written, and only then asks
-rem the H to restart ("leave"). On some PCs that last request never comes back
-rem (issue #286), so if dfu-util is still running %FW_GRACE% s after that line,
-rem or %FW_LIMIT% s in all, it is stopped.
+rem show it is still working and so it can't wait for ever.
+rem
+rem A transfer that stops partway (issues #288, #293): dfu-util erases, then
+rem writes, 2 KB at a time, and flushes its progress line to LOG as it goes.
+rem If the H stops answering anything but "busy", dfu-util 0.11 polls for ever
+rem and prints nothing. LOG is read through a copy (FSNAP), so its size is
+rem right while dfu-util still has it open.
+rem
+rem Slow-but-moving writes (e.g. some 3.7_ZK boards, issues #351, #352) are
+rem never cut off by a short total-time limit: as long as LOG keeps growing,
+rem :flash lets dfu-util finish. Only if LOG stops growing for %FW_STALL% loops
+rem (about 90 s) before "File downloaded successfully" is dfu-util stopped and
+rem the flash tried again from the start. If LOG cannot be read at all, a
+rem fallback limit (%FW_FALLBACK% loops) prevents waiting for ever.
+rem
+rem A try that fails with a USB or DfuSe error is tried again too, as is one
+rem that finds the H still busy from the last (dfuDNBUSY, LIBUSB_ERROR_PIPE,
+rem issue #305): each start of dfu-util asks the H's status, which can move it
+rem on, and a refused request can leave it in dfuERROR, which dfu-util clears
+rem at start. %FW_TRIES% tries in all. Any other failure is not tried again.
+rem
+rem A restart that never comes back (issue #286): dfu-util prints "File
+rem downloaded successfully" once every byte is written, and only then asks the
+rem H to restart ("leave"). If it is still running %FW_GRACE% loops after that
+rem line, it is stopped. Nothing is retried then: the write is done.
+rem
 rem Sets FLASH to ok, stuck (written, but dfu-util had to be stopped) or fail.
+rem LOG ends up holding what dfu-util said on every try.
 :flash
 set "FLASH=fail"
-set "FW_KILLED="
 set "FLOG=%~2"
-set /a "FW_T=0, FW_OKT=-1, FW_GRACE=15, FW_LIMIT=180"
+set "FSNAP=%TEMP%\dipstick_snap.txt"
+set "FALL=%TEMP%\dipstick_tries.txt"
+set /a "FW_TRY=0, FW_TRIES=3, FW_STALL=90, FW_GRACE=15, FW_FALLBACK=600"
+if exist "%FALL%" del "%FALL%" >nul 2>&1
+:flash_try
+set /a FW_TRY+=1
+set "FW_KILLED="
+set "FW_STALLED="
+set "FW_READOK="
+set "FW_SLOW_NOTE="
+set /a "FW_T=0, FW_OKT=-1, FW_SEEN=0, FW_MOVET=0, FW_GROW=0"
 if exist "%FLOG%" del "%FLOG%" >nul 2>&1
 start "" /b dfu-util.exe -d 0483:df11 -a 0 -s 0x08000000:leave -D "%~1" > "%FLOG%" 2>&1
 <nul set /p "=  Working "
@@ -132,14 +164,38 @@ tasklist /nh /fi "imagename eq dfu-util.exe" 2>nul | find /i "dfu-util.exe" >nul
 if errorlevel 1 goto :flash_end
 <nul set /p "=."
 if !FW_OKT! lss 0 (
-  findstr /c:"File downloaded successfully" "%FLOG%" >nul 2>&1
+  findstr /c:"File downloaded successfully" "!FLOG!" >nul 2>&1
   if not errorlevel 1 set /a FW_OKT=FW_T
 )
 if !FW_OKT! geq 0 (
   set /a "FW_AFTER=FW_T-FW_OKT"
   if !FW_AFTER! geq !FW_GRACE! goto :flash_kill
+  goto :flash_wait
 )
-if !FW_T! geq !FW_LIMIT! goto :flash_kill
+set "FW_SNAP_OK="
+type "!FLOG!" > "!FSNAP!" 2>nul && set "FW_SNAP_OK=1"
+if defined FW_SNAP_OK (
+  set "FW_READOK=1"
+  set "FW_SIZE=0"
+  for %%A in ("!FSNAP!") do set "FW_SIZE=%%~zA"
+  if not "!FW_SIZE!"=="" if !FW_SIZE! gtr !FW_SEEN! set /a "FW_SEEN=FW_SIZE, FW_MOVET=FW_T, FW_GROW+=1"
+)
+if defined FW_READOK (
+  set /a "FW_IDLE=FW_T-FW_MOVET"
+  if !FW_IDLE! geq !FW_STALL! (
+    set "FW_STALLED=1"
+    goto :flash_kill
+  )
+  if !FW_T! geq 90 if !FW_GROW! geq 2 if !FW_IDLE! lss 30 if not defined FW_SLOW_NOTE (
+    set "FW_SLOW_NOTE=1"
+    echo.
+    echo   Still making progress ^(slowly^). Leaving it to finish; do not unplug.
+    echo   Tip: next time, a plain USB 2 hub usually makes this much faster.
+    <nul set /p "=  Working "
+  )
+) else (
+  if !FW_T! geq !FW_FALLBACK! goto :flash_kill
+)
 goto :flash_wait
 :flash_kill
 set "FW_KILLED=1"
@@ -147,7 +203,46 @@ taskkill /f /im dfu-util.exe >nul 2>&1
 >nul ping -n 3 127.0.0.1
 :flash_end
 echo.
+>>"%FALL%" echo ---- try !FW_TRY! of !FW_TRIES! ----
+type "%FLOG%" >>"%FALL%" 2>nul
+>>"%FALL%" echo.
 findstr /c:"File downloaded successfully" "%FLOG%" >nul 2>&1
-if errorlevel 1 exit /b
-if defined FW_KILLED (set "FLASH=stuck") else set "FLASH=ok"
+if not errorlevel 1 (
+  if defined FW_KILLED (set "FLASH=stuck") else set "FLASH=ok"
+  goto :flash_done
+)
+set "FW_BUSY="
+findstr /c:"dfuDNBUSY" /c:"LIBUSB_ERROR" /c:"Error during special command" /c:"Device stuck" /c:"Wrong state" "%FLOG%" >nul 2>&1 && set "FW_BUSY=1"
+if !FW_TRY! geq !FW_TRIES! (
+  if defined FW_STALLED echo   The transfer stopped partway again ^(no progress for about !FW_STALL! seconds^).
+  if not defined FW_STALLED if defined FW_KILLED echo   The transfer did not finish in time.
+  if defined FW_KILLED echo   Plug the H in through a plain USB 2 hub ^(or a USB-A port with an A-to-C cable^) and try again.
+  goto :flash_done
+)
+set /a FW_NEXT=FW_TRY+1
+if defined FW_STALLED (
+  echo   The transfer stopped partway ^(no progress for about !FW_STALL! seconds^).
+  echo   On direct USB-C ports, a plain USB 2 hub often fixes this.
+  echo   Trying again from the start, try !FW_NEXT! of !FW_TRIES!...
+  goto :flash_again
+)
+if defined FW_KILLED (
+  echo   The transfer did not finish in time.
+  echo   On direct USB-C ports, a plain USB 2 hub often fixes this.
+  echo   Trying again from the start, try !FW_NEXT! of !FW_TRIES!...
+  goto :flash_again
+)
+if defined FW_BUSY (
+  echo   The transfer failed, or the H was still busy from the last try.
+  echo   Trying again from the start, try !FW_NEXT! of !FW_TRIES!...
+  goto :flash_again
+)
+goto :flash_done
+:flash_again
+>nul ping -n 3 127.0.0.1
+goto :flash_try
+:flash_done
+if exist "%FALL%" copy /y "%FALL%" "%FLOG%" >nul 2>&1
+if exist "%FSNAP%" del "%FSNAP%" >nul 2>&1
+if exist "%FALL%" del "%FALL%" >nul 2>&1
 exit /b

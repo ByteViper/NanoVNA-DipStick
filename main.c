@@ -285,8 +285,11 @@ static THD_FUNCTION(Thread1, arg)
     // Run Shell command in sweep thread
     while (shell_function) {
       shell_function(shell_nargs - 1, &shell_args[1]);
+      osalSysLock();
       shell_function = 0;
       osalThreadDequeueNextI(&shell_thread, MSG_OK);
+      osalOsRescheduleS();
+      osalSysUnlock();
     }
     // Process UI inputs
     sweep_mode|= SWEEP_UI_MODE;
@@ -531,19 +534,77 @@ transform_domain(uint16_t ch_mask)
   }
 }
 
+#ifdef __DT_LITE__
+// Bounded USB shell write timeout (issue #198): an unread host IN endpoint while USB stays
+// USB_ACTIVE otherwise blocks obqWriteTimeout(..., TIME_INFINITE) forever inside Thread1
+// (e.g. during `capture`), freezing the screen and touch. Once a write stalls, latch
+// shell_tx_timeout for the rest of the command/prompt so loops abort cleanly in one timeout.
+#define LITE_USB_WRITE_TIMEOUT MS2ST(500)
+static volatile bool shell_tx_timeout;
+
+static size_t shell_write(const void *buf, uint32_t size)
+{
+  if (shell_stream == NULL || size == 0) return 0;
+  if (shell_stream == (BaseSequentialStream *)&SDU1) {
+    if (shell_tx_timeout) return 0;
+    size_t n = chnWriteTimeout((BaseChannel *)&SDU1, buf, size, LITE_USB_WRITE_TIMEOUT);
+    if (n < size) shell_tx_timeout = true;
+    return n;
+  }
+  return streamWrite(shell_stream, buf, size);
+}
+
+static inline bool shell_write_all(const void *buf, uint32_t size)
+{
+  return shell_write(buf, size) == size;
+}
+
+static msg_t usb_shell_put(void *ip, uint8_t b)
+{
+  (void)ip;
+  if (shell_tx_timeout) return MSG_TIMEOUT;
+  if (usbGetDriverStateI(SDU1.config->usbp) != USB_ACTIVE) {
+    shell_tx_timeout = true;
+    return MSG_RESET;
+  }
+  msg_t r = obqPutTimeout(&SDU1.obqueue, b, LITE_USB_WRITE_TIMEOUT);
+  if (r != MSG_OK) shell_tx_timeout = true;
+  return r;
+}
+
+static const struct BaseSequentialStreamVMT usb_shell_vmt = {
+  NULL, NULL, usb_shell_put, NULL
+};
+
+static const BaseSequentialStream usb_shell_stream = {
+  &usb_shell_vmt
+};
+#else
+static void shell_write(const void *buf, uint32_t size) {streamWrite(shell_stream, buf, size);}
+static inline bool shell_write_all(const void *buf, uint32_t size) {
+  shell_write(buf, size);
+  return true;
+}
+#endif
+
 // Shell commands output
 int shell_printf(const char *fmt, ...)
 {
   if (shell_stream == NULL) return 0;
+#ifdef __DT_LITE__
+  BaseSequentialStream *stream = (shell_stream == (BaseSequentialStream *)&SDU1)
+                                 ? (BaseSequentialStream *)&usb_shell_stream
+                                 : shell_stream;
+#else
+  BaseSequentialStream *stream = shell_stream;
+#endif
   va_list ap;
   int formatted_bytes;
   va_start(ap, fmt);
-  formatted_bytes = chvprintf(shell_stream, fmt, ap);
+  formatted_bytes = chvprintf(stream, fmt, ap);
   va_end(ap);
   return formatted_bytes;
 }
-
-static void shell_write(const void *buf, uint32_t size) {streamWrite(shell_stream, buf, size);}
 static int  shell_read(void *buf, uint32_t size)        {return streamRead(shell_stream, buf, size);}
 //static void shell_put(uint8_t c)                      {streamPut(shell_stream, c);}
 //static uint8_t shell_getc(void)                       {return streamGet(shell_stream);}
@@ -840,9 +901,9 @@ void capture_rle8(void) {
   };
 
   uint16_t size = sizeof(config._lcd_palette);
-  shell_write(&screenshot_header, sizeof(screenshot_header));      // write header
-  shell_write(&size, sizeof(uint16_t));                            // write palette block size
-  shell_write(config._lcd_palette, size);                          // write palette block
+  if (!shell_write_all(&screenshot_header, sizeof(screenshot_header))) return; // write header
+  if (!shell_write_all(&size, sizeof(uint16_t))) return;                       // write palette block size
+  if (!shell_write_all(config._lcd_palette, size)) return;                     // write palette block
   uint16_t *data  = &spi_buffer[32];                               // most bad pack situation increase on 1 byte every 128, so put not compressed data on 64 byte offset
   for (int y = 0, idx = 0; y < LCD_HEIGHT; y++) {
     lcd_read_memory(0, y, LCD_WIDTH, 1, data);                     // read in 16bpp format
@@ -854,7 +915,7 @@ void capture_rle8(void) {
       ((uint8_t*)data)[x] = idx;                                   // put palette index
     }
     spi_buffer[0] = packbits((char *)data, (char *)&spi_buffer[1], LCD_WIDTH); // pack
-    shell_write(spi_buffer, spi_buffer[0] + sizeof(uint16_t));
+    if (!shell_write_all(spi_buffer, spi_buffer[0] + sizeof(uint16_t))) return;
   }
 }
 #endif
@@ -882,7 +943,8 @@ VNA_SHELL_FUNCTION(cmd_capture)
   for (int y = 0; y < LCD_HEIGHT; y += READ_ROWS) {
     // use uint16_t spi_buffer[2048] (defined in ili9341) for read buffer
     lcd_read_memory(0, y, LCD_WIDTH, READ_ROWS, (uint16_t *)spi_buffer);
-    shell_write(spi_buffer, READ_ROWS * LCD_WIDTH * sizeof(uint16_t));
+    if (!shell_write_all(spi_buffer, READ_ROWS * LCD_WIDTH * sizeof(uint16_t)))
+      break;
   }
   if (rot & 1) lcd_set_rotation(rot);
 }
@@ -2862,7 +2924,8 @@ VNA_SHELL_FUNCTION(cmd_usart)
   uint32_t size;
   uint8_t buffer[64];
   while ((size = sdReadTimeout(&SD1, buffer, sizeof(buffer), time)))
-    streamWrite(&SDU1, buffer, size);
+    if (!shell_write_all(buffer, size))
+      break;
 }
 #endif
 #endif
@@ -2956,11 +3019,13 @@ VNA_SHELL_FUNCTION(cmd_sd_read)
   // shell_printf("sd_read: %s" VNA_SHELL_NEWLINE_STR, filename);
   // number of bytes to follow (file size)
   uint32_t filesize = f_size(fs_file);
-  shell_write(&filesize, 4);
-  UINT size = 0;
-  // file data (send all data from file)
-  while (f_read(fs_file, buf, 512, &size) == FR_OK && size > 0)
-    shell_write(buf, size);
+  if (shell_write_all(&filesize, 4)) {
+    UINT size = 0;
+    // file data (send all data from file)
+    while (f_read(fs_file, buf, 512, &size) == FR_OK && size > 0)
+      if (!shell_write_all(buf, size))
+        break;
+  }
 
   f_close(fs_file);
   return;
@@ -3022,6 +3087,14 @@ typedef struct {
 #define CMD_USE_BUS     16
 #else
 #define CMD_USE_BUS     0
+#endif
+// On Lite, ui_process() draws screens, polls the single ADC and touches Si5351/SPI, so only
+// touch/release (which must unblock a held touch inside ui_process(), #93) bypass the sweep
+// thread handoff (issue #198).
+#ifdef __DT_LITE__
+#define CMD_LITE_RUN_IN_UI 32
+#else
+#define CMD_LITE_RUN_IN_UI 0
 #endif
 
 #ifdef DT_DEBUG
@@ -3100,10 +3173,15 @@ static const VNAShellCommand commands[] =
 #endif
 #ifdef __REMOTE_DESKTOP__
     {"refresh"     , cmd_refresh     , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI},
-    {"touch"       , cmd_touch       , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI},
-    {"release"     , cmd_release     , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI},
+    {"touch"       , cmd_touch       , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI|CMD_LITE_RUN_IN_UI},
+    {"release"     , cmd_release     , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI|CMD_LITE_RUN_IN_UI},
 #endif
+#ifdef __DT_LITE__
+    // F072 shares ADC1 between touch watchdog and vbat: serialize on the sweep thread (#198)
+    {"vbat"        , cmd_vbat        , CMD_WAIT_MUTEX|CMD_RUN_IN_LOAD},
+#else
     {"vbat"        , cmd_vbat        , CMD_RUN_IN_LOAD},
+#endif
     {"tcxo"        , cmd_tcxo        , CMD_RUN_IN_LOAD},
     {"reset"       , cmd_reset       , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_LOAD},
 #ifdef __USE_SMOOTH__
@@ -3210,6 +3288,9 @@ void shell_reset_console(void){
   qResetI(&SD1.iqueue);
   // Prepare I/O for shell_stream
   PREPARE_STREAM;
+#ifdef __DT_LITE__
+  shell_tx_timeout = false;
+#endif
 }
 
 // Check active connection for Shell
@@ -3312,6 +3393,9 @@ static int VNAShell_readLine(char *line, int max_size)
   uint16_t j = 0;
   // Return 0 only if stream not active
   while (shell_read(&c, 1)) {
+#ifdef __DT_LITE__
+    if (j == 0) shell_tx_timeout = false;
+#endif
     // Backspace or Delete
     if (c == 0x08 || c == 0x7f) {
       if (j > 0) {shell_write(backspace, sizeof(backspace)); j--;}
@@ -3337,6 +3421,9 @@ static int VNAShell_readLine(char *line, int max_size)
 static void VNAShell_executeLine(char *line)
 {
   DEBUG_LOG(0, line); // debug console log
+#ifdef __DT_LITE__
+  shell_tx_timeout = false;
+#endif
   // Execute line
   const VNAShellCommand *scp = VNAShell_parceLine(line);
   if (scp) {
@@ -3350,16 +3437,21 @@ static void VNAShell_executeLine(char *line)
     // it. DipStick draws its screens in that same call: `capture` run from the shell thread then
     // turned the panel and used the screen bus and its buffer under the drawing, and the unit
     // could hang (issue #80). Those commands wait for the sweep thread, as at any other moment.
-    // Every other command still runs straight away. `touch` and `release` have to: the UI waits
-    // for the touch to lift inside the sweep thread, so a queued `release` never ran (issue #93).
+    // On Lite, only `touch` and `release` bypass the handoff during ui_process() (issue #93, #198).
+#ifdef __DT_LITE__
+    if ((cmd_flag & CMD_LITE_RUN_IN_UI) && (sweep_mode&SWEEP_UI_MODE)) cmd_flag&=~CMD_WAIT_MUTEX;
+#else
     if ((cmd_flag & CMD_RUN_IN_UI) && !(cmd_flag & CMD_USE_BUS) && (sweep_mode&SWEEP_UI_MODE)) cmd_flag&=~CMD_WAIT_MUTEX;
+#endif
     // Break current sweep operation
     if (scp->flags & CMD_BREAK_SWEEP) operation_requested|=OP_CONSOLE;
     // Add function for run on sweep end or on break sweep
     if (cmd_flag & CMD_WAIT_MUTEX) {
+      osalSysLock();
       shell_function = scp->sc_function;
       // Wait execute command in sweep thread
       osalThreadEnqueueTimeoutS(&shell_thread, TIME_INFINITE);
+      osalSysUnlock();
 //      do {
 //        chThdSleepMilliseconds(10);
 //      } while (shell_function);
@@ -3550,6 +3642,9 @@ int main(void)
 
   while (1) {
     if (shell_check_connect()) {
+#ifdef __DT_LITE__
+      shell_tx_timeout = false;
+#endif
       shell_printf(VNA_SHELL_NEWLINE_STR "NanoVNA Shell" VNA_SHELL_NEWLINE_STR);
 #ifdef VNA_SHELL_THREAD
 #if CH_CFG_USE_WAITEXIT == FALSE
@@ -3613,8 +3708,8 @@ VNA_SHELL_FUNCTION(cmd_dtlog)
   int a = 0;                                       // straight from the buffer: small stack
   for (int i = 0; i < dt_log_len; i++)
     if (dt_log_buf[i] == '\n') {
-      streamWrite(shell_stream, (const uint8_t *)dt_log_buf + a, i - a);
-      streamWrite(shell_stream, (const uint8_t *)VNA_SHELL_NEWLINE_STR, sizeof VNA_SHELL_NEWLINE_STR - 1);
+      shell_write(dt_log_buf + a, i - a);
+      shell_write(VNA_SHELL_NEWLINE_STR, sizeof VNA_SHELL_NEWLINE_STR - 1);
       a = i + 1;
     }
 }

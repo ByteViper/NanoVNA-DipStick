@@ -64,12 +64,25 @@ cdc_linecoding_t linecoding = {
  * Interface implementation.
  */
 
+#if !defined(DISABLE_TIME_FUNCTIONS) || !defined(NANOVNA_F303)
+static size_t writet(void *ip, const uint8_t *bp, size_t n, systime_t timeout) {
+  if (usbGetDriverStateI(((SerialUSBDriver *)ip)->config->usbp) != USB_ACTIVE) {
+    return 0;
+  }
+  return obqWriteTimeout(&((SerialUSBDriver *)ip)->obqueue, bp, n, timeout);
+}
+
+static size_t write(void *ip, const uint8_t *bp, size_t n) {
+  return writet(ip, bp, n, USB_WRITE_TIMEOUT);
+}
+#else
 static size_t write(void *ip, const uint8_t *bp, size_t n) {
   if (usbGetDriverStateI(((SerialUSBDriver *)ip)->config->usbp) != USB_ACTIVE) {
     return 0;
   }
   return obqWriteTimeout(&((SerialUSBDriver *)ip)->obqueue, bp, n, USB_WRITE_TIMEOUT);
 }
+#endif
 
 static size_t read(void *ip, uint8_t *bp, size_t n) {
 //  if (usbGetDriverStateI(((SerialUSBDriver *)ip)->config->usbp) != USB_ACTIVE) {
@@ -101,10 +114,6 @@ static msg_t gett(void *ip, systime_t timeout) {
   return ibqGetTimeout(&((SerialUSBDriver *)ip)->ibqueue, timeout);
 }
 
-static size_t writet(void *ip, const uint8_t *bp, size_t n, systime_t timeout) {
-  return obqWriteTimeout(&((SerialUSBDriver *)ip)->obqueue, bp, n, timeout);
-}
-
 static size_t readt(void *ip, uint8_t *bp, size_t n, systime_t timeout) {
   return ibqReadTimeout(&((SerialUSBDriver *)ip)->ibqueue, bp, n, timeout);
 }
@@ -114,6 +123,8 @@ static const struct SerialUSBDriverVMT vmt = {
   write, read, put, get,
 #ifndef DISABLE_TIME_FUNCTIONS
   putt, gett, writet, readt
+#elif !defined(NANOVNA_F303)
+  NULL, NULL, writet, NULL
 #else
   NULL, NULL, NULL, NULL
 #endif

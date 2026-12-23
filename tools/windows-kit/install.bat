@@ -172,9 +172,11 @@ echo   the dots show it is still working.
 call :flash "%FW%" "%TEMP%\dipstick_flash.txt"
 if "%FLASH%"=="fail" (
   echo.
-  echo   The install did not finish. The H can always be flashed again:
-  echo   unplug it, switch it off, put it back in update mode and run
-  echo   install.bat once more.
+  echo   The install did not finish. Until it does, the H shows a white or
+  echo   dark screen. That is normal and can be fixed: update mode is built
+  echo   into the chip and can't be erased. Unplug the H, switch it off, put it
+  echo   back in update mode and run install.bat once more, or restore.bat.
+  echo   Keep %BACKUP%: it holds what was on the H before.
   echo   What dfu-util said:
   type "%TEMP%\dipstick_flash.txt"
   goto :help
@@ -205,10 +207,11 @@ goto :end
 
 :help
 echo.
-echo   If it stopped partway, try one of these:
-echo     - Plug the H in through a USB hub and run install.bat again. Some
-echo       newer computers find the H but then lose the transfer partway,
-echo       and a hub between the computer and the H usually fixes that.
+echo   If it stopped partway or was very slow, try these in order:
+echo     - Plug the H in through a plain USB 2 hub and run install.bat again.
+echo       Direct USB-C ports ^(and some USB-C cables^) can stall or crawl with
+echo       the H's loader; a plain USB 2 hub ^(or a USB-A port with an A-to-C
+echo       cable^) often turns a stalled or hours-long install into a minute.
 echo     - Or install from your browser, in Chrome or Edge, at
 echo       https://nanovna-dipstick.com - made by RaveOfTheWaves of the
 echo       DipStick team and still in beta. It backs up the H first.

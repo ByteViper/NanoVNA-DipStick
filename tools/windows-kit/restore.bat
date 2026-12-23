@@ -88,8 +88,10 @@ if "%FLASH%"=="fail" (
   type "%TEMP%\dipstick_restore.txt"
   echo.
   echo   Until a flash finishes, the H shows a white or dark screen. That is
-  echo   normal and can be fixed: unplug the H, switch it off, put it back in
-  echo   update mode and try again.
+  echo   normal and can be fixed.
+  echo   DO NOT SWITCH THE H OFF. It is still in update mode, and holding the
+  echo   jog cannot bring update mode back until a complete firmware is on it.
+  echo   Leave it on, unplug the cable, plug it back in and try again.
   echo   Try plugging the H in through a plain USB 2 hub first ^(or a USB-A
   echo   port with an A-to-C cable^): direct USB-C ports and some USB-C cables
   echo   can stall or crawl with the H's loader, and a plain USB 2 hub usually

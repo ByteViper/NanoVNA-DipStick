@@ -35,13 +35,16 @@ If the install stops partway
 ----------------------------
 On some computers the H is found, but the transfer then stops partway or
 runs very slowly: the window shows no change for several minutes, or says
-the backup or the install did not finish. That does not harm the H. Unplug
-it and switch it off and on first: if DipStick Lite comes up, it is
-installed; if the screen stays white or dark, the install did not finish
-and can be fixed.
+the backup or the install did not finish. That does not harm the H.
 
-1. Plug the H in through a plain USB 2 hub, put it back in update mode, and
-   run install.bat again. Direct USB-C ports (and some USB-C cables) can
+IMPORTANT: if the window says the INSTALL did not finish, do NOT switch the
+H off. It is still in update mode. On the H, holding the jog only brings
+update mode up while a complete firmware is on it, so switching off now can
+leave no way back in without opening the case. (If only the BACKUP did not
+finish, nothing was changed and switching off is safe.)
+
+1. Leave the H switched on. Unplug the cable, plug it in through a plain
+   USB 2 hub, and run install.bat again. Direct USB-C ports (and some USB-C cables) can
    stall or crawl with the loader built into the H's processor; a plain
    USB 2 hub between the computer and the H often turns a stalled or
    hours-long install into about a minute. A USB-A port with an A-to-C

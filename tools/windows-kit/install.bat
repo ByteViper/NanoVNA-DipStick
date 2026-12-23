@@ -157,6 +157,8 @@ if not "%BSIZE%"=="131072" (
     echo   partway. Only switching it off clears that: switch the H off, take
     echo   the cable out and wait 10 seconds. Then put it back in update mode
     echo   and run install.bat again.
+    echo   If the jog no longer brings up update mode after that, see the FAQ
+    echo   on the project page: "Can flashing brick my NanoVNA?"
   )
   echo   What dfu-util said:
   type "%TEMP%\dipstick_backup.txt"
@@ -174,9 +176,15 @@ call :flash "%FW%" "%TEMP%\dipstick_flash.txt"
 if "%FLASH%"=="fail" (
   echo.
   echo   The install did not finish. Until it does, the H shows a white or
-  echo   dark screen. That is normal and can be fixed: update mode is built
-  echo   into the chip and can't be erased. Unplug the H, switch it off, put it
-  echo   back in update mode and run install.bat once more, or restore.bat.
+  echo   dark screen. That is normal and can be fixed.
+  echo.
+  echo   DO NOT SWITCH THE H OFF. It is still in update mode, and holding the
+  echo   jog cannot bring update mode back until a complete firmware is on it.
+  echo   Leave it on, unplug the cable, plug it in through a plain USB 2 hub
+  echo   and run install.bat once more, or restore.bat.
+  echo   If it was switched off and the jog no longer works, see the FAQ on
+  echo   the project page: "Can flashing brick my NanoVNA?"
+  echo.
   echo   Keep %BACKUP%: it holds what was on the H before.
   echo   What dfu-util said:
   type "%TEMP%\dipstick_flash.txt"

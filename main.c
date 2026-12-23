@@ -1215,7 +1215,25 @@ extern uint16_t timings[16];
 #endif
 
 #define DSP_START(delay) {ready_time = chVTGetSystemTimeX() + delay; wait_count = config._bandwidth+2;}
+#ifdef __DT_LITE__
+// Bound the I2S sample wait on Lite so a stalled codec/generator clock cannot
+// wedge Thread1, UI and USB (#268). Worst-case valid wait (bw=511) is ~135 ms.
+static bool dsp_wait(void) {
+  systime_t start = chVTGetSystemTimeX();
+  while (wait_count) {
+    if (chVTTimeElapsedSinceX(start) >= MS2ST(250)) {
+      wait_count = 0;
+      DT_LOG("dsp timeout");
+      return false;
+    }
+    __WFI();
+  }
+  return true;
+}
+#define DSP_WAIT         dsp_wait()
+#else
 #define DSP_WAIT         while (wait_count) {__WFI();}
+#endif
 #define RESET_SWEEP      {p_sweep = 0;}
 
 #define SWEEP_CH0_MEASURE           (1<< 0)
@@ -1314,7 +1332,11 @@ static bool sweep(bool break_on_operation, uint16_t mask)
       //================================================
       // Place some code thats need execute while delay
       //================================================
+#ifdef __DT_LITE__
+      if (!dsp_wait()) { si5351_enable_output(); break; }
+#else
       DSP_WAIT;
+#endif
       (*sample_func)(&data[0]);             // calculate reflection coefficient
       if (mask & SWEEP_APPLY_CALIBRATION)   // Apply calibration
         apply_CH0_error_term(data, c_data);
@@ -1329,7 +1351,11 @@ static bool sweep(bool break_on_operation, uint16_t mask)
       //================================================
       // Place some code thats need execute while delay
       //================================================
+#ifdef __DT_LITE__
+      if (!dsp_wait()) { si5351_enable_output(); break; }
+#else
       DSP_WAIT;
+#endif
       (*sample_func)(&data[2]);              // Measure transmission coefficient
       if (mask & SWEEP_APPLY_CALIBRATION)    // Apply calibration
         apply_CH1_error_term(data, c_data);

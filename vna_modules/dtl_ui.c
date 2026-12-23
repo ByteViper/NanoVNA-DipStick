@@ -1754,4 +1754,5 @@ void dt_ui_start(void) {
     l_open_band(b);                              // the band is kept either way: Antenna Check opens on it
     if (!(L_CFG_BAND & L_BAND_PWR_MENU)) l_go(LV_CHECK, 0);
   }
+  l_render();                                    // draw before the first sweep starts (#268)
 }

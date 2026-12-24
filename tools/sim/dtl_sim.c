@@ -145,6 +145,16 @@ typedef struct { uint8_t flags; float delay; float loss_lo, loss_hi; freq_t f_lo
 #define DT_CABLE_SHORT   0x02
 #define DT_CABLE_LOADED  0x04
 #define DT_CABLE_ALIAS   0x08
+// Choke Test, as in nanovna.h
+#define DT_CHOKE_RANGES  3
+#define DT_CHOKE_MIN_Z   500.0f
+#define DT_CHOKE_MAX_Z   10000.0f
+typedef struct { uint8_t flags; float z_pk, r_pk, x_pk, s21_pk; freq_t f_pk, f_lo, f_hi; } dt_choke_t;
+#define DT_CHOKE_VALID    0x01
+#define DT_CHOKE_HIGH     0x02
+#define DT_CHOKE_NOSPAN   0x04
+#define DT_CHOKE_EDGE_LO  0x08
+#define DT_CHOKE_EDGE_HI  0x10
 #define DT_CFG_FLAGS_RAW  config._reserved[1]
 #define DT_FLAG_Z75       0x10
 float dt_port_z(void);
@@ -297,12 +307,24 @@ static double complex raw_reading(int part, double f) {
 }
 
 static int glitch;
+static int s21_dut;                                  // 0 nothing between the ports, 1 thru, 2 choke (20 uH, 5 pF, 3 kohm), 3 the same with 400 kohm, 4 with 20 ohm
 static void sim_sweep(void) {
   for (int i = 0; i < sweep_points; i++) {
     double f = getFrequency(i);
     double complex g = (cal_status & CALSTAT_APPLY) ? part_gamma(attached, f) : raw_reading(attached, f);
     if (glitch && sweep_points > 50 && (i == 23 || i == 117)) g = -g;   // one-point spikes, as at a generator mode change
     measured[0][i][0] = creal(g); measured[0][i][1] = cimag(g);
+    // S21 (CH1): nothing between the ports, a direct thru, or a choke (parallel L, C and R) in series
+    double complex t = 0.8 * (1.0 - 0.3 * f / 200e6) * cexp(-I * 2 * M_PI * f * 3e-9), s21 = 0.0004;
+    if (s21_dut) {
+      s21 = t;
+      if (s21_dut >= 2) {
+        double w = 2 * M_PI * f, rp = s21_dut == 3 ? 400000.0 : s21_dut == 4 ? 20.0 : 3000.0;
+        double complex y = 1.0 / rp + 1.0 / (I * w * 20e-6) + I * w * 5e-12, z = 1.0 / y;
+        s21 = t * 100.0 / (100.0 + z);
+      }
+    }
+    measured[1][i][0] = creal(s21); measured[1][i][1] = cimag(s21);
   }
 }
 static void cal_collect(int type) {
@@ -381,6 +403,7 @@ static void lcd_line(int x0, int y0, int x1, int y1) {
 }
 #define plot_printf snprintf
 #define DT_LITE_VERSION "Lite 0.9"
+#define __DT_LITE__            // nanovna.h: dt_analyzer.c builds the Choke Test measurement for Lite only
 void dt_enter(void);
 void dt_at_freq(freq_t f, float *s, float *r, float *x);
 #define main dt_unused_main
@@ -819,6 +842,49 @@ int main(int argc, char **argv) {
   printf("   1 m jumper: Z0 %.2f, VF %.3f\n", L.cx_z0, 2 * l_cx_len_m() / (299792458.0 * L.cx.delay));
   expect("1 m jumper: Z0 within 5% of 50", fabsf(L.cx_z0 - 50) < 2.5f);
   cab_z0 = 50; attached = PART_ANTENNA; keyl("MENU");
+  printf("5c. Choke Test\n");
+  {
+    int calbefore = (cal_status & CALSTAT_APPLY) != 0;
+    attached = PART_ANTENNA; s21_dut = 0;
+    l_go(LV_MENU, LM_CHOKE); push(); expect("Choke Test opens from the menu", L.view == LV_CHOKE && L.ch_step == 0);
+    screen("choke_range");
+    expect("first step is the range, 1-30 MHz", !strcmp(dt_choke_range_name(L.ch_range), "1-30 MHz"));
+    keyl("RANGE"); expect("RANGE steps to 1-60 MHz", L.ch_range == 1);
+    jog(1); expect("the jog steps on to 30-200 MHz", L.ch_range == 2);
+    jog(1); expect("and round to 1-30 MHz", L.ch_range == 0);
+    jog(-1); jog(1); tap(120, 60); expect("tapping the range steps it too", L.ch_range == 1);
+    jog(-1); expect("...and back to 1-30 MHz", L.ch_range == 0);
+    keyl("NEXT"); expect("on to the thru step", L.ch_step == 1); screen("choke_thru");
+    keyl("MEASURE"); expect("no signal between the ports is refused", L.ch_step == 1 && L.ch_err == L_CH_NOSIGNAL); screen("choke_thru_nosignal");
+    s21_dut = 1; keyl("MEASURE"); expect("thru measured", L.ch_step == 2 && !L.ch_err); screen("choke_choke");
+    expect("the sweep ran with no calibration applied", !(cal_status & CALSTAT_APPLY) && frequency0 == 1000000 && frequency1 == 30000000);
+    s21_dut = 2; keyl("MEASURE"); expect("results", L.ch_step == 3);
+    printf("   peak %.0f ohm at %.2f MHz (3000 at 15.9), R %.0f X %.0f, S21 %.1f dB, 500+ from %.2f to %.2f MHz\n",
+           L.ch.z_pk, L.ch.f_pk / 1e6, L.ch.r_pk, L.ch.x_pk, L.ch.s21_pk, L.ch.f_lo / 1e6, L.ch.f_hi / 1e6);
+    expect("peak 3000 ohm within 5%", fabsf(L.ch.z_pk - 3000) < 150);
+    expect("peak at the self-resonance, 15.9 MHz within 0.5 MHz", fabsf(L.ch.f_pk / 1e6f - 15.92f) < 0.5f);
+    expect("at the peak it reads as resistance, little reactance", fabsf(L.ch.x_pk) < 0.2f * L.ch.r_pk);
+    expect("S21 at the peak about -29.3 dB", fabsf(L.ch.s21_pk + 29.3f) < 1.0f);
+    expect("500 ohm span starts near 3.98 MHz and runs off the top", !(L.ch.flags & DT_CHOKE_NOSPAN) && !(L.ch.flags & DT_CHOKE_EDGE_LO) && (L.ch.flags & DT_CHOKE_EDGE_HI) && fabsf(L.ch.f_lo / 1e6f - 3.98f) < 0.3f && L.ch.f_hi == 30000000);
+    expect("not flagged as past the range", !(L.ch.flags & DT_CHOKE_HIGH));
+    screen("choke_result");
+    s21_dut = 3; keyl("AGAIN"); expect("AGAIN goes to the choke step, thru kept", L.ch_step == 2); keyl("MEASURE");
+    expect("a 400 kohm choke reads past what S21 can tell", L.ch_step == 3 && (L.ch.flags & DT_CHOKE_HIGH) && L.ch.z_pk >= DT_CHOKE_MAX_Z); screen("choke_result_high");
+    s21_dut = 4; keyl("AGAIN"); keyl("MEASURE");
+    printf("   weak choke: peak %.1f ohm\n", L.ch.z_pk);
+    expect("a 20 ohm part never reaches 500 ohm", L.ch_step == 3 && (L.ch.flags & DT_CHOKE_NOSPAN) && L.ch.z_pk < 100); screen("choke_result_weak");
+    keyl("RANGE"); expect("RANGE from the results goes back to the range step", L.ch_step == 0);
+    keyl("NEXT"); s21_dut = 1; keyl("MEASURE"); s21_dut = 2; keyl("MEASURE");
+    expect("measured again against a fresh thru", L.ch_step == 3 && fabsf(L.ch.z_pk - 3000) < 150);
+    keyl("THRU"); expect("THRU starts over at the thru step", L.ch_step == 1);
+    keyl("BACK"); expect("BACK from the thru step goes to the range step", L.view == LV_CHOKE && L.ch_step == 0);
+    // CH1 must still be clean for the next sweep after leaving, and the calibration must be back
+    s21_dut = 0; keyl("MENU"); expect("MENU leaves to the menu", L.view == LV_MENU && L.sel == LM_CHOKE);
+    expect("leaving brings the calibration back", (cal_status & CALSTAT_APPLY) != 0 || !calbefore);
+    push(); expect("opens on the range step again", L.view == LV_CHOKE && L.ch_step == 0);
+    L.ch_step = 2; L.dirty = true; keyl("MEASURE"); expect("a choke measured with no thru is sent back to the thru step", L.ch_step == 1 && L.ch_err == L_CH_NOTHRU); screen("choke_nothru");
+    s21_dut = 0; l_back(); l_back();
+  }
   printf("6. Menu, About, easter egg\n");
   { // UP/DOWN keys page through a list; the jog moves one row
     __typeof__(L) saved = L;
@@ -843,7 +909,7 @@ int main(int argc, char **argv) {
   }
   // issue #97: the settings live under Settings, as on the H4
   for (int g = 0; g < 4 && L.view != LV_MENU; g++) long_push();
-  expect("main menu: the screens, Calibrate, then Settings", l_list_len() == LM_MAIN_N && !strcmp(l_menu_label(LM_MAIN_N - 1), "Settings") && LM_MAIN_N <= L_ROWS + 1);
+  expect("main menu: the screens, Calibrate, then Settings", l_list_len() == LM_MAIN_N && !strcmp(l_menu_label(LM_MAIN_N - 1), "Settings") && LM_MAIN_N <= L_ROWS + 2);   // two pages of rows at most: Choke Test made the Smith build 10 entries
   L.sel = LM_SET; push(); expect("Settings opens its own list", L.view == LV_SETTINGS && L.sel == 0 && l_list_len() == LM_SET_N);
   expect("Settings lists Generator to About", !strcmp(l_set_label(0), "Generator") && !strcmp(l_set_label(LM_SET_N - 1), "About"));
   long_push(); expect("long push in Settings: the main menu, on Settings", L.view == LV_MENU && L.sel == LM_SET);
@@ -945,14 +1011,11 @@ int main(int argc, char **argv) {
     l_open_band(5); l_go(LV_CHECK, 0); loop_once(); loop_once();   // its SWR graph reaches into that strip
     long_push(); expect("back on the menu", L.view == LV_MENU);
     int ink = 0; for (int y = y0; y < L_KEYS_Y; y++) for (int x = 0; x < L_W; x++) if (fb[y][x][0] | fb[y][x][1] | fb[y][x][2]) ink++;
-#ifdef DT_LITE_SMITH
-    expect("under the list: only MORE BELOW (Settings is the ninth row on the Smith build, issue #118)", ink > 0 && LM_MAIN_N > L_ROWS);
+    // The menu is longer than a page on both builds now (Choke Test, and Smith Chart on the Smith build)
+    expect("under the list: only MORE BELOW (Settings is below the first page, issue #118)", ink > 0 && LM_MAIN_N > L_ROWS);
     { L.sel = LM_MAIN_N - 1; L.dirty = true; l_render();
       expect("at the last row the list has scrolled and Settings is on screen", L.top == LM_MAIN_N - L_ROWS && L.sel == LM_SET);
       screen("menu_more_above"); L.sel = 0; L.top = 0; L.dirty = true; l_render(); }
-#else
-    expect("nothing left over from Antenna Check under the list", ink == 0 && LM_MAIN_N <= L_ROWS);
-#endif
     screen("menu_strip_clear");
     L.sel = 0; L.top = 0; L.dirty = true; l_render();
     uint8_t fl = L_CFG_FLAGS, bd = L_CFG_BAND;
@@ -1052,6 +1115,9 @@ int main(int argc, char **argv) {
     WAYOUT("Coax Test, length step", (L.cx_step = 0, l_go(LV_COAX, 0)),                    "MENU", L.view == LV_MENU && L.sel == LM_COAX);
     WAYOUT("Coax Test, open step",   (L.cx_step = 1, l_go(LV_COAX, 0)),                    "BACK", L.view == LV_COAX && L.cx_step == 0);
     WAYOUT("Coax Test, result",      (L.cx_step = 3, l_go(LV_COAX, 0)),                    "MENU", L.view == LV_MENU && L.sel == LM_COAX);
+    WAYOUT("Choke Test, range step", (L.ch_step = 0, l_go(LV_CHOKE, 0)),                   "MENU", L.view == LV_MENU && L.sel == LM_CHOKE);
+    WAYOUT("Choke Test, thru step",  (L.ch_step = 1, l_go(LV_CHOKE, 0)),                   "BACK", L.view == LV_CHOKE && L.ch_step == 0);
+    WAYOUT("Choke Test, result",     (L.ch_step = 3, l_go(LV_CHOKE, 0)),                   "MENU", L.view == LV_MENU && L.sel == LM_CHOKE);
     WAYOUT("Calibrate",              l_go(LV_CAL_SETUP, 0),                                "MENU", L.view == LV_MENU && L.sel == LM_CAL);
     WAYOUT("Calibration step",       (L.cal_warn = 0, L.cal_step = 0, l_go(LV_CAL_STEP, 0)), "BACK", L.view == LV_CAL_SETUP);
     WAYOUT("Calibrated",             l_go(LV_CAL_DONE, 0),                                 "MENU", L.view == LV_MENU);

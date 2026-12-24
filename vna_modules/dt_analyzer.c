@@ -820,4 +820,94 @@ int dt_select_band(int b) {
   return slot;
 }
 
+#ifdef __DT_LITE__   // Lite only for now: the H4 image has no room to spare
+//------------------------------------------------------------------------------
+// Choke Test: S21 (CH1) normalised to a direct thru, then the series impedance of
+// whatever sits between the two centre pins. The sweep runs with no calibration
+// applied (a calibration made for another range would only spoil raw S21), and the
+// thru is kept in cal_data[CAL_THRU], which nothing reads while the calibration is
+// off: no RAM of its own. The caller reloads the calibration when it leaves.
+//------------------------------------------------------------------------------
+static const struct { freq_t lo, hi; const char *name; } dt_choke_range[DT_CHOKE_RANGES] = {
+  {  1000000,  30000000, "1-30 MHz"   },
+  {  1000000,  60000000, "1-60 MHz"   },
+  { 30000000, 200000000, "30-200 MHz" },
+};
+static int8_t dt_choke_have = -1;               // range of the thru held in cal_data[CAL_THRU], -1 none
+
+const char *dt_choke_range_name(int range) {
+  return dt_choke_range[range < 0 || range >= DT_CHOKE_RANGES ? 0 : range].name;
+}
+
+static void dt_choke_sweep(int range) {
+  cal_status &= ~CALSTAT_APPLY;
+  dt_sweep_now(dt_choke_range[range].lo, dt_choke_range[range].hi, SWEEP_POINTS_MAX);
+}
+
+int dt_choke_thru(int range) {
+  dt_choke_have = -1;
+  if (range < 0 || range >= DT_CHOKE_RANGES) return -1;
+  dt_choke_sweep(range);
+  float sum = 0.0f;
+  for (int i = 0; i < sweep_points; i++) {
+    float re = measured[1][i][0], im = measured[1][i][1];
+    cal_data[CAL_THRU][i][0] = re; cal_data[CAL_THRU][i][1] = im;
+    sum += vna_sqrtf(re * re + im * im);
+  }
+  if (sum < 0.01f * sweep_points) return -1;     // next to nothing came through: no thru connected
+  dt_choke_have = (int8_t)range;
+  return 0;
+}
+
+// DUT impedance at point i. Returns |S21|^2 against the thru (0 if the thru has no signal there).
+static float dt_choke_point(int i, float *r, float *x) {
+  const float *t = cal_data[CAL_THRU][i], *m = measured[1][i];
+  float tm = t[0] * t[0] + t[1] * t[1];
+  *r = *x = 0.0f;
+  if (tm < 1e-12f) return 0.0f;
+  float sr = (m[0] * t[0] + m[1] * t[1]) / tm, si = (m[1] * t[0] - m[0] * t[1]) / tm;
+  float s2 = sr * sr + si * si;
+  if (s2 < 1e-10f) { *r = DT_CHOKE_MAX_Z; return s2; }
+  float nr = 1.0f - sr, ni = -si;                // Z = 100 (1 - S) / S = 100 (1 - S) conj(S) / |S|^2
+  *r = 100.0f * (nr * sr + ni * si) / s2;
+  *x = 100.0f * (ni * sr - nr * si) / s2;
+  return s2;
+}
+
+static float dt_choke_mag(int i) {
+  float r, x;
+  dt_choke_point(i, &r, &x);
+  float z = vna_sqrtf(r * r + x * x);
+  return z > DT_CHOKE_MAX_Z ? DT_CHOKE_MAX_Z : z;   // past this it is noise, not a bigger impedance
+}
+
+int dt_choke_measure(dt_choke_t *c) {
+  c->flags = 0;
+  if (dt_choke_have < 0) return -1;
+  dt_choke_sweep(dt_choke_have);
+  int n = sweep_points, pk = 0;
+  float zpk = -1.0f;
+  for (int i = 0; i < n; i++) {
+    float z = dt_choke_mag(i);
+    if (z > zpk) { zpk = z; pk = i; }
+  }
+  float s2 = dt_choke_point(pk, &c->r_pk, &c->x_pk);
+  c->z_pk = zpk;
+  c->s21_pk = s2 > 1e-10f ? vna_log10f_x_10(s2) : -100.0f;   // 10 log10 |S|^2 = 20 log10 |S|
+  c->f_pk = getFrequency(pk);
+  c->flags = DT_CHOKE_VALID;
+  if (zpk >= DT_CHOKE_MAX_Z) c->flags |= DT_CHOKE_HIGH;   // |S21| about 0.01 (-40 dB) or less: S21 can't tell how much more
+  if (zpk < DT_CHOKE_MIN_Z) { c->flags |= DT_CHOKE_NOSPAN; c->f_lo = c->f_hi = c->f_pk; return 0; }
+  int l = pk, r = pk;
+  while (l > 0     && dt_choke_mag(l - 1) >= DT_CHOKE_MIN_Z) l--;
+  while (r < n - 1 && dt_choke_mag(r + 1) >= DT_CHOKE_MIN_Z) r++;
+  c->f_lo = getFrequency(l); c->f_hi = getFrequency(r);
+  if (l == 0)     c->flags |= DT_CHOKE_EDGE_LO;
+  if (r == n - 1) c->flags |= DT_CHOKE_EDGE_HI;
+  return 0;
+}
+
+void dt_choke_end(void) { dt_choke_have = -1; }
+#endif // __DT_LITE__
+
 #endif // __DT_ANALYZER__
